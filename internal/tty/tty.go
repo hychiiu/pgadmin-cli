@@ -17,8 +17,10 @@ var ErrNoTTY = errors.New("no interactive terminal available")
 // ErrCanceled is returned when a prompt is aborted (Ctrl-C cancels the context).
 var ErrCanceled = errors.New("input canceled")
 
+// TTY is the controlling terminal: one file on Unix (/dev/tty), separate
+// console input and output handles on Windows (CONIN$ / CONOUT$).
 type TTY struct {
-	f *os.File
+	in, out *os.File
 }
 
 // Open opens the controlling terminal. It fails for processes without one
@@ -27,15 +29,16 @@ func Open() (*TTY, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return nil, ErrNoTTY
 	}
-	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	in, out, err := openTerminal()
 	if err != nil {
 		return nil, ErrNoTTY
 	}
-	if !term.IsTerminal(int(f.Fd())) {
-		f.Close()
+	t := &TTY{in: in, out: out}
+	if !term.IsTerminal(int(in.Fd())) {
+		t.Close()
 		return nil, ErrNoTTY
 	}
-	return &TTY{f: f}, nil
+	return t, nil
 }
 
 // Available reports whether Open would succeed.
@@ -48,9 +51,14 @@ func Available() bool {
 	return true
 }
 
-func (t *TTY) Close() { t.f.Close() }
+func (t *TTY) Close() {
+	t.in.Close()
+	if t.out != t.in {
+		t.out.Close()
+	}
+}
 
-func (t *TTY) Printf(format string, a ...any) { fmt.Fprintf(t.f, format, a...) }
+func (t *TTY) Printf(format string, a ...any) { fmt.Fprintf(t.out, format, a...) }
 
 // Prompt reads one line. It reads byte by byte (no buffering) so that input
 // typed ahead for a following Password call is not swallowed. It returns
@@ -59,10 +67,10 @@ func (t *TTY) Prompt(ctx context.Context, msg string) (string, error) {
 	if ctx.Err() != nil {
 		return "", ErrCanceled
 	}
-	fmt.Fprint(t.f, msg)
+	fmt.Fprint(t.out, msg)
 	s, err := t.await(ctx, nil, t.readLine)
 	if errors.Is(err, ErrCanceled) {
-		fmt.Fprintln(t.f)
+		fmt.Fprintln(t.out)
 	}
 	return s, err
 }
@@ -71,7 +79,7 @@ func (t *TTY) readLine() (string, error) {
 	var line []byte
 	buf := make([]byte, 1)
 	for {
-		n, err := t.f.Read(buf)
+		n, err := t.in.Read(buf)
 		if n == 1 {
 			if buf[0] == '\n' {
 				break
@@ -94,17 +102,17 @@ func (t *TTY) Password(ctx context.Context, msg string) (string, error) {
 	if ctx.Err() != nil {
 		return "", ErrCanceled
 	}
-	fd := int(t.f.Fd())
+	fd := int(t.in.Fd())
 	saved, err := term.GetState(fd)
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprint(t.f, msg)
+	fmt.Fprint(t.out, msg)
 	s, err := t.await(ctx, saved, func() (string, error) {
 		b, err := term.ReadPassword(fd)
 		return string(b), err
 	})
-	fmt.Fprintln(t.f)
+	fmt.Fprintln(t.out)
 	return s, err
 }
 
@@ -126,7 +134,7 @@ func (t *TTY) await(ctx context.Context, restore *term.State, read func() (strin
 		return r.s, r.err
 	case <-ctx.Done():
 		if restore != nil {
-			_ = term.Restore(int(t.f.Fd()), restore)
+			_ = term.Restore(int(t.in.Fd()), restore)
 		}
 		return "", ErrCanceled
 	}

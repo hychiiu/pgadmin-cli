@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 )
 
@@ -96,9 +95,9 @@ func (s *Store) lockFile(name string, timeout time.Duration) (func(), error) {
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err = tryLock(f)
 		if err == nil {
-			return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+			return func() { _ = unlockFile(f); f.Close() }, nil
 		}
 		if time.Now().After(deadline) {
 			f.Close()
@@ -132,7 +131,7 @@ func (s *Store) AppendAudit(entry map[string]any) error {
 	if u, err := os.UserHomeDir(); err == nil {
 		entry["os_home"] = u
 	}
-	if name := os.Getenv("USER"); name != "" {
+	if name := OSUser(); name != "" {
 		entry["os_user"] = name
 	}
 	b, err := json.Marshal(entry)
@@ -146,6 +145,14 @@ func (s *Store) AppendAudit(entry map[string]any) error {
 	defer f.Close()
 	_, err = f.Write(append(b, '\n'))
 	return err
+}
+
+// OSUser returns the login name of the current OS user ($USER, or %USERNAME% on Windows).
+func OSUser() string {
+	if u := os.Getenv("USER"); u != "" {
+		return u
+	}
+	return os.Getenv("USERNAME")
 }
 
 func (s *Store) AuditPath() string { return s.path("audit.log") }

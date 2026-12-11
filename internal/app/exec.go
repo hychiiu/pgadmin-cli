@@ -563,7 +563,7 @@ func cmdExec(a *App, ctx context.Context) error {
 		return nil
 	}
 
-	user := os.Getenv("USER")
+	user := state.OSUser()
 	plan := &Plan{ID: newPlanID(), CreatedAt: time.Now(), ExpiresAt: time.Now().Add(planTTL), Target: t.Label, SQL: an.SQL,
 		Class: string(an.Class), Kind: an.Kind, Objects: an.Targets, Rows: p.rows, MaxRows: maxRows, Fingerprint: p.fingerprint,
 		Risk: p.risk, Warnings: p.warnings, PreviewRows: previewRows, CreatedBy: user}

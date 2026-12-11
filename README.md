@@ -10,7 +10,7 @@
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-13%20%7C%2014-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![pgAdmin](https://img.shields.io/badge/pgAdmin%204-8.13-336791)](https://www.pgadmin.org/)
-[![Platforms](https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey)](#-安装)
+[![Platforms](https://img.shields.io/badge/platform-linux%20%7C%20macOS%20%7C%20windows-lightgrey)](#-安装)
 [![Static binary](https://img.shields.io/badge/binary-static%2C%20CGO__ENABLED%3D0-success)](#-安装)
 
 [特性](#-特性) •
@@ -46,7 +46,7 @@
 
 - 先演练：事务内真实执行一遍再回滚
 - 预览影响行数、触发器、级联外键、修改前后对比
-- 两次确认**只从 `/dev/tty` 读取**：确认词 + 写操作口令
+- 两次确认**只从控制终端读取**：确认词 + 写操作口令
 - 用 ctid 指纹防止数据漂移，提交前再校验一次
 - 支持按库加锁和 JSONL 审计日志
 
@@ -84,6 +84,10 @@ pgadmin-cli 用的是 pgAdmin Query Tool 的 HTTP 接口，与你在浏览器里
 | Linux arm64 | `pgadmin-cli-linux-arm64` |
 | macOS Intel | `pgadmin-cli-darwin-amd64` |
 | macOS Apple Silicon | `pgadmin-cli-darwin-arm64` |
+| Windows x64 | `pgadmin-cli-windows-amd64.exe` |
+| Windows ARM64 | `pgadmin-cli-windows-arm64.exe` |
+
+**Linux / macOS**
 
 ```bash
 # 以 macOS Apple Silicon 为例
@@ -98,6 +102,23 @@ xattr -d com.apple.quarantine /usr/local/bin/pgadmin-cli
 pgadmin-cli version
 ```
 
+**Windows（PowerShell）**
+
+```powershell
+# 以 Windows x64 为例；ARM64 设备把 amd64 换成 arm64
+$dir = "$env:LOCALAPPDATA\Programs\pgadmin-cli"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Invoke-WebRequest https://github.com/hychiiu/pgadmin-cli/releases/latest/download/pgadmin-cli-windows-amd64.exe -OutFile "$dir\pgadmin-cli.exe"
+(Get-FileHash "$dir\pgadmin-cli.exe" -Algorithm SHA256).Hash   # 与 SHA256SUMS 中的值比对
+
+# 加入当前用户的 PATH（新开一个终端后生效）
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
+pgadmin-cli version
+```
+
+> [!TIP]
+> Windows 上状态目录为 `%USERPROFILE%\.pgadmin-cli`。审批类命令（`approve`、`guard init`、`unlock`）需要在交互式控制台中运行，例如 Windows Terminal、PowerShell 或 cmd。
+
 ### 从源码构建
 
 需要 Go 1.26 或更高版本：
@@ -106,8 +127,8 @@ pgadmin-cli version
 git clone https://github.com/hychiiu/pgadmin-cli.git
 cd pgadmin-cli
 go test ./...
-scripts/build.sh                 # 交叉编译 linux/darwin × amd64/arm64 到 dist/，附 SHA256SUMS
-VERSION=1.1.0 scripts/build.sh   # 指定版本号
+scripts/build.sh                 # 交叉编译 linux/darwin/windows × amd64/arm64 到 dist/，附 SHA256SUMS
+VERSION=1.0.0 scripts/build.sh   # 指定版本号
 ```
 
 二进制是静态编译的（`CGO_ENABLED=0`），不依赖 libpq 或 glibc 版本。SQL 解析器（libpg_query 的 wasm 版本，通过 [`wasilibs/go-pgquery`](https://github.com/wasilibs/go-pgquery) 引入）已内置在二进制中。
@@ -261,7 +282,7 @@ sequenceDiagram
    - 会触发的触发器、`ON DELETE CASCADE` 外键、依赖的视图
    - DROP/TRUNCATE 将删除的行数和占用大小
    - 样本数据：UPDATE 展示按主键对齐的修改前后对比，DELETE 展示将删除的行，INSERT 展示将插入的行
-3. **二次确认**，只从 `/dev/tty` 读取，参数、环境变量和 stdin 都无法代替：
+3. **二次确认**，只从控制终端读取（Unix 为 `/dev/tty`，Windows 为控制台 `CONIN$`），参数、环境变量和 stdin 都无法代替：
    - 确认 1：LOW 风险输入 `yes`；HIGH 风险（DDL、超过 100 行或存在级联删除）输入表名。
    - 确认 2：输入写操作口令。口令独立于 pgAdmin 和数据库密码，本地只保存 argon2id 哈希；连续输错 3 次锁定 5 分钟。直接回车或按 Ctrl-C 会取消，不计为输错。
 4. **防漂移**：
