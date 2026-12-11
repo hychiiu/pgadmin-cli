@@ -61,7 +61,7 @@ pgadmin-cli query '<sql>' [-d Server/db] [--limit N] [-f table|json|csv] [--file
   - data-modifying CTEs
   - EXPLAIN ANALYZE on a write statement
   - functions with side effects (pg_terminate_backend, lo_*, dblink, pg_read_file, etc.)
-- `--limit N`: default 100, maximum 10000. The CLI injects a LIMIT into top-level SELECTs to avoid returning too much data. When the limit is exceeded:
+- `--limit N`: default 100, maximum 10000. The CLI caps top-level SELECTs to avoid returning too much data: it appends `LIMIT` to the original text, or replaces a larger `LIMIT` value in place, so line numbers and positions in server errors match the SQL as written. When the limit is exceeded:
   - table format: the last stdout line is `... truncated at N rows`
   - json/csv format: this notice is written to stderr
 - Output formats:

@@ -201,6 +201,9 @@ WHERE contype = 'f' AND confrelid = `+rel+` AND conrelid <> confrelid ORDER BY 1
 // and collects what it would change. It must be called inside withQT.
 func (a *App) dryRun(ctx context.Context, q *pgadmin.QueryTool, an *sqlguard.Analysis, t *target, maxRows, previewRows int) (*preview, error) {
 	p := &preview{an: an, target: t.Label, risk: riskLow, rows: unknownRows}
+	if err := a.checkServerSupports(ctx, q, an); err != nil {
+		return nil, err
+	}
 	if err := a.begin(ctx, q, false); err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
@@ -38,7 +39,13 @@ type Analysis struct {
 	Targets []string // relations written by the statement, as written (schema.name)
 	Code    string   // non-empty when the statement is rejected outright
 	Reason  string
-	tree    *pg.ParseResult
+	// MinServer is the lowest server_version_num that understands the statement
+	// (0 = any supported version). The parser knows PostgreSQL 17 syntax, so newer
+	// constructs are detected here and refused before they reach an older server.
+	MinServer  int
+	MinFeature string // the construct that requires MinServer, e.g. "MERGE"
+	tree       *pg.ParseResult
+	base       int // byte offset of SQL within the parsed text; parse locations minus base index into SQL
 }
 
 func (a *Analysis) Stmt() *pg.Node { return a.tree.Stmts[0].Stmt }
@@ -115,9 +122,10 @@ func Analyze(sql string) (*Analysis, error) {
 			Reason: fmt.Sprintf("%d statements given; exactly one statement per call is allowed", len(tree.Stmts))}, nil
 	}
 	raw := tree.Stmts[0]
-	text := stmtText(trimmed, raw)
-	a := &Analysis{SQL: text, tree: tree}
+	text, base := stmtText(trimmed, raw)
+	a := &Analysis{SQL: text, tree: tree, base: base}
 	classify(a, raw.Stmt)
+	a.MinServer, a.MinFeature = minServerVersion(raw.Stmt)
 	if a.Code == "" {
 		if fn := findDangerousFunc(raw.Stmt); fn != "" {
 			a.Code, a.Reason = CodeDangerFunc, fmt.Sprintf("function %s() has side effects outside the transaction and is not allowed", fn)
@@ -129,17 +137,21 @@ func Analyze(sql string) (*Analysis, error) {
 	return a, nil
 }
 
-func stmtText(all string, raw *pg.RawStmt) string {
-	b := []byte(all)
+// stmtText returns the statement text (trimmed, trailing semicolon removed) and
+// its byte offset within all, so parse-tree locations can be mapped onto it.
+func stmtText(all string, raw *pg.RawStmt) (string, int) {
 	start := int(raw.StmtLocation)
-	end := len(b)
+	end := len(all)
 	if raw.StmtLen > 0 {
 		end = start + int(raw.StmtLen)
 	}
-	if start < 0 || start > len(b) || end > len(b) {
-		return strings.TrimSuffix(all, ";")
+	if start < 0 || start > len(all) || end > len(all) || start > end {
+		return strings.TrimSuffix(all, ";"), 0
 	}
-	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(string(b[start:end])), ";"))
+	seg := all[start:end]
+	trimmed := strings.TrimLeftFunc(seg, unicode.IsSpace)
+	base := start + len(seg) - len(trimmed)
+	return strings.TrimRightFunc(strings.TrimSuffix(strings.TrimRightFunc(trimmed, unicode.IsSpace), ";"), unicode.IsSpace), base
 }
 
 func nodeName(n *pg.Node) string {
@@ -459,4 +471,84 @@ func findDangerousFunc(n *pg.Node) string {
 		return hits[0]
 	}
 	return ""
+}
+
+// Constructs the PostgreSQL 17 parser accepts but older servers do not, keyed by
+// parse-tree node name. Detected before execution so the user gets a clear error
+// instead of a server syntax error. Purely lexical additions (e.g. 1_000 numeric
+// literals, PG16) leave no trace in the tree and are still reported by the server.
+var nodeMinVersion = map[string]struct {
+	version int
+	feature string
+}{
+	"MergeStmt":                 {150000, "MERGE"},
+	"JsonObjectConstructor":     {160000, "JSON_OBJECT()"},
+	"JsonArrayConstructor":      {160000, "JSON_ARRAY()"},
+	"JsonArrayQueryConstructor": {160000, "JSON_ARRAY(query)"},
+	"JsonObjectAgg":             {160000, "JSON_OBJECTAGG()"},
+	"JsonArrayAgg":              {160000, "JSON_ARRAYAGG()"},
+	"JsonIsPredicate":           {160000, "IS JSON"},
+	"JsonTable":                 {170000, "JSON_TABLE()"},
+	"JsonFuncExpr":              {170000, "JSON_QUERY()/JSON_VALUE()/JSON_EXISTS()"},
+	"JsonParseExpr":             {170000, "JSON()"},
+	"JsonScalarExpr":            {170000, "JSON_SCALAR()"},
+	"JsonSerializeExpr":         {170000, "JSON_SERIALIZE()"},
+}
+
+// Options that only newer servers accept on EXPLAIN.
+var explainOptionMinVersion = map[string]int{"generic_plan": 160000, "serialize": 170000, "memory": 170000}
+
+// minServerVersion returns the highest minimum server version required by any
+// construct in the statement, and the name of that construct.
+func minServerVersion(n *pg.Node) (int, string) {
+	best, feature := 0, ""
+	need := func(v int, f string) {
+		if v > best {
+			best, feature = v, f
+		}
+	}
+	walk(n.ProtoReflect(), func(m protoreflect.Message) {
+		if r, ok := nodeMinVersion[msgName(m)]; ok {
+			need(r.version, r.feature)
+		}
+		switch x := m.Interface().(type) {
+		case *pg.MergeStmt:
+			if len(x.ReturningList) > 0 {
+				need(170000, "MERGE ... RETURNING")
+			}
+		case *pg.MergeWhenClause:
+			if x.MatchKind == pg.MergeMatchKind_MERGE_WHEN_NOT_MATCHED_BY_SOURCE {
+				need(170000, "MERGE ... WHEN NOT MATCHED BY SOURCE")
+			}
+		case *pg.IndexStmt:
+			if x.NullsNotDistinct {
+				need(150000, "NULLS NOT DISTINCT")
+			}
+		case *pg.Constraint:
+			if x.NullsNotDistinct {
+				need(150000, "NULLS NOT DISTINCT")
+			}
+		case *pg.AlterTableCmd:
+			if x.Subtype == pg.AlterTableType_AT_SetAccessMethod {
+				need(150000, "ALTER TABLE ... SET ACCESS METHOD")
+			}
+		case *pg.ExplainStmt:
+			for _, o := range x.Options {
+				if d := o.GetDefElem(); d != nil {
+					if v, ok := explainOptionMinVersion[strings.ToLower(d.Defname)]; ok {
+						need(v, "EXPLAIN ("+strings.ToUpper(d.Defname)+")")
+					}
+				}
+			}
+		}
+	})
+	return best, feature
+}
+
+// VersionString renders a server_version_num such as 150000 as "15".
+func VersionString(num int) string {
+	if num%10000 == 0 {
+		return fmt.Sprint(num / 10000)
+	}
+	return fmt.Sprintf("%d.%d", num/10000, num%10000)
 }

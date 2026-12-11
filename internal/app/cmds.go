@@ -601,6 +601,9 @@ func cmdQuery(a *App, ctx context.Context) error {
 	return a.withQT(ctx, func(c *pgadmin.Client, t *target, q *pgadmin.QueryTool) error {
 		qc, cancel := a.qctx(ctx)
 		defer cancel()
+		if err := a.checkServerSupports(qc, q, an); err != nil {
+			return err
+		}
 		if err := a.begin(qc, q, true); err != nil {
 			return err
 		}

@@ -25,7 +25,7 @@ const (
 var exitByCode = map[string]int{
 	"USAGE": ExitUsage, "CONFIG": ExitUsage, "NOT_FOUND": ExitUsage, "USE_QUERY": ExitUsage, "STATE": ExitUsage,
 	"NOT_LOGGED_IN": ExitAuth, "AUTH_EXPIRED": ExitAuth, "LOGIN_FAILED": ExitAuth, "LOGIN_SKIPPED": ExitAuth,
-	"SQL_ERROR": ExitSQL, sqlguard.CodeSyntax: ExitSQL, sqlguard.CodeEmpty: ExitUsage,
+	"SQL_ERROR": ExitSQL, sqlguard.CodeSyntax: ExitSQL, "UNSUPPORTED_SYNTAX": ExitSQL, sqlguard.CodeEmpty: ExitUsage,
 	"READ_ONLY_VIOLATION": ExitGuard, sqlguard.CodeForbidden: ExitGuard, sqlguard.CodeDangerFunc: ExitGuard,
 	sqlguard.CodeMulti: ExitGuard, sqlguard.CodeNoWhere: ExitGuard, "ROW_LIMIT_EXCEEDED": ExitGuard,
 	"CONFIRM_REQUIRED": ExitGuard, "DB_LOCKED": ExitGuard, "GUARD_NOT_INITIALIZED": ExitGuard,

@@ -1,6 +1,7 @@
 package sqlguard
 
 import (
+	"strconv"
 	"strings"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
@@ -18,25 +19,97 @@ func deparse(stmt *pg.Node) (string, error) {
 func (a *Analysis) cloneStmt() *pg.Node { return proto.Clone(a.Stmt()).(*pg.Node) }
 
 // WithLimit caps a top-level SELECT at limit rows so pgAdmin never materialises
-// a huge result set. Returns the original SQL when the statement can't be capped.
+// a huge result set. It edits the original text instead of regenerating it, so
+// line numbers and positions in server errors match what the user wrote:
+//   - no LIMIT: "\nLIMIT n" is appended;
+//   - a constant LIMIT above n (or LIMIT ALL / NULL): that literal is replaced in place.
+//
+// Returns the original SQL when the statement can't be capped (WITH TIES,
+// expressions). Falls back to the deparsed statement only if the edited text
+// does not re-parse to the expected single statement.
 func (a *Analysis) WithLimit(limit int) string {
 	if a.Class != ClassRead || a.Code != "" || a.tree == nil {
 		return a.SQL
 	}
-	n := a.cloneStmt()
-	s := n.GetSelectStmt()
-	if s == nil {
+	s := a.Stmt().GetSelectStmt()
+	if s == nil || s.LimitOption == pg.LimitOption_LIMIT_OPTION_WITH_TIES {
 		return a.SQL
 	}
-	if s.LimitOption == pg.LimitOption_LIMIT_OPTION_WITH_TIES {
-		return a.SQL
+	n := strconv.Itoa(limit)
+	if s.LimitCount == nil {
+		return a.checked(a.SQL+"\nLIMIT "+n, limit, a.deparsedWithLimit)
 	}
-	if s.LimitCount != nil {
-		c := s.LimitCount.GetAConst()
-		if c == nil || c.GetIval() == nil || int(c.GetIval().Ival) <= limit {
+	c := s.LimitCount.GetAConst()
+	if c == nil {
+		return a.SQL // LIMIT <expression>: left alone, as before
+	}
+	var token string
+	switch {
+	case c.Isnull: // LIMIT ALL / LIMIT NULL
+		token = a.wordAt(int(c.Location))
+		if !strings.EqualFold(token, "all") && !strings.EqualFold(token, "null") {
+			return a.deparsedWithLimit(limit)
+		}
+	case c.GetIval() != nil:
+		if int(c.GetIval().Ival) <= limit {
 			return a.SQL
 		}
+		token = a.wordAt(int(c.Location))
+	case c.GetFval() != nil:
+		if f, err := strconv.ParseFloat(c.GetFval().Fval, 64); err == nil && f <= float64(limit) {
+			return a.SQL
+		}
+		token = c.GetFval().Fval
+		if loc := int(c.Location) - a.base; loc < 0 || !strings.HasPrefix(a.SQL[min(loc, len(a.SQL)):], token) {
+			return a.deparsedWithLimit(limit)
+		}
+	default:
+		return a.SQL
 	}
+	loc := int(c.Location) - a.base
+	if token == "" || loc < 0 || loc+len(token) > len(a.SQL) {
+		return a.deparsedWithLimit(limit)
+	}
+	return a.checked(a.SQL[:loc]+n+a.SQL[loc+len(token):], limit, a.deparsedWithLimit)
+}
+
+// wordAt returns the run of letters, digits and underscores at parse location loc.
+func (a *Analysis) wordAt(loc int) string {
+	loc -= a.base
+	if loc < 0 || loc >= len(a.SQL) {
+		return ""
+	}
+	end := loc
+	for end < len(a.SQL) {
+		ch := a.SQL[end]
+		if ch == '_' || ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' {
+			end++
+			continue
+		}
+		break
+	}
+	return a.SQL[loc:end]
+}
+
+// checked returns edited if it parses to one SELECT capped at exactly limit,
+// otherwise the result of fallback(limit).
+func (a *Analysis) checked(edited string, limit int, fallback func(int) string) string {
+	tree, err := pgquery.Parse(edited)
+	if err == nil && len(tree.Stmts) == 1 {
+		if s := tree.Stmts[0].Stmt.GetSelectStmt(); s != nil && s.LimitCount != nil {
+			if c := s.LimitCount.GetAConst(); c != nil && c.GetIval() != nil && int(c.GetIval().Ival) == limit {
+				return edited
+			}
+		}
+	}
+	return fallback(limit)
+}
+
+// deparsedWithLimit is the old approach: set LIMIT on a copy of the tree and
+// deparse it. Positions in errors then refer to the regenerated text.
+func (a *Analysis) deparsedWithLimit(limit int) string {
+	n := a.cloneStmt()
+	s := n.GetSelectStmt()
 	s.LimitCount = pg.MakeAConstIntNode(int64(limit), -1)
 	s.LimitOption = pg.LimitOption_LIMIT_OPTION_COUNT
 	out, err := deparse(n)
@@ -108,12 +181,58 @@ func (a *Analysis) BeforeSQL() string {
 	return out
 }
 
-// DryRunSQL rewrites the DML so that it returns the rows it produced
-// (UPDATE: new values, DELETE: removed rows with ctid, INSERT: inserted rows).
+// DryRunSQL makes the DML return the rows it produced (UPDATE: new values,
+// DELETE: removed rows with ctid, INSERT: inserted rows). When the statement has
+// no RETURNING clause, one is appended to the original text, so the dry run
+// executes the same text as the commit and error positions match the user's SQL.
+// A statement that already has RETURNING is rewritten through the parse tree.
 func (a *Analysis) DryRunSQL() string {
 	if a.Class != ClassDML || a.tree == nil {
 		return a.SQL
 	}
+	var ref string
+	var hasReturning, withCtid bool
+	st := a.Stmt()
+	switch {
+	case st.GetUpdateStmt() != nil:
+		u := st.GetUpdateStmt()
+		ref, hasReturning = refName(u.Relation), len(u.ReturningList) > 0
+	case st.GetDeleteStmt() != nil:
+		d := st.GetDeleteStmt()
+		ref, hasReturning, withCtid = refName(d.Relation), len(d.ReturningList) > 0, true
+	case st.GetInsertStmt() != nil:
+		i := st.GetInsertStmt()
+		ref, hasReturning = refName(i.Relation), len(i.ReturningList) > 0
+	default:
+		return a.SQL
+	}
+	if !hasReturning {
+		r := QuoteIdent(ref)
+		ret := "\nRETURNING " + r + ".*"
+		if withCtid {
+			ret = "\nRETURNING " + r + ".ctid::text AS " + QuoteIdent(CtidColumn) + ", " + r + ".*"
+		}
+		edited := a.SQL + ret
+		if tree, err := pgquery.Parse(edited); err == nil && len(tree.Stmts) == 1 && returningCount(tree.Stmts[0].Stmt) > 0 {
+			return edited
+		}
+	}
+	return a.deparsedDryRun()
+}
+
+func returningCount(n *pg.Node) int {
+	switch {
+	case n.GetUpdateStmt() != nil:
+		return len(n.GetUpdateStmt().ReturningList)
+	case n.GetDeleteStmt() != nil:
+		return len(n.GetDeleteStmt().ReturningList)
+	case n.GetInsertStmt() != nil:
+		return len(n.GetInsertStmt().ReturningList)
+	}
+	return 0
+}
+
+func (a *Analysis) deparsedDryRun() string {
 	n := a.cloneStmt()
 	switch {
 	case n.GetUpdateStmt() != nil:
@@ -125,11 +244,7 @@ func (a *Analysis) DryRunSQL() string {
 		d.ReturningList = []*pg.Node{ctidTarget(ref), pg.MakeResTargetNodeWithVal(colRef(ref, "*"), -1)}
 	case n.GetInsertStmt() != nil:
 		i := n.GetInsertStmt()
-		ref := i.Relation.Relname
-		if i.Relation.Alias != nil && i.Relation.Alias.Aliasname != "" {
-			ref = i.Relation.Alias.Aliasname
-		}
-		i.ReturningList = []*pg.Node{pg.MakeResTargetNodeWithVal(colRef(ref, "*"), -1)}
+		i.ReturningList = []*pg.Node{pg.MakeResTargetNodeWithVal(colRef(refName(i.Relation), "*"), -1)}
 	default:
 		return a.SQL
 	}

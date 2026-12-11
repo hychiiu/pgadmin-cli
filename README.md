@@ -394,8 +394,8 @@ PGADMIN_DB_PASSWORD=... scripts/smoke.sh 'Server/db' schema.some_table   # PGADM
 
 ## ⚠️ 已知限制
 
-- 解析器基于 PostgreSQL 17 语法，而服务端是 14.9：PG15 及以上才有的语法（如 MERGE）可以解析，但执行时会由服务端报错。
-- SQL 报错的 `LINE` 指示针对的是实际执行的 SQL；query 注入了 LIMIT 时，位置可能和原文略有出入。
+- 解析器基于 PostgreSQL 17 语法。语句用到比服务器版本更新的语法时（如 PG15 的 `MERGE`、`NULLS NOT DISTINCT`，PG16/17 的 SQL/JSON 函数），会在发送前以 `UNSUPPORTED_SYNTAX`（退出码 3）拒绝，并提示改写方式。只体现在词法层面的新写法（如 PG16 的数字下划线 `1_000`）无法提前识别，仍由服务端报语法错误；结果同样是拒绝执行。
+- query 限制行数时，只在原文末尾追加 `LIMIT`，或原地替换已有的 `LIMIT` 数值；exec 演练时同样只在末尾追加 `RETURNING`。因此服务端报错中的 `LINE` 行号和位置与你写的 SQL 一致。少数无法原地处理的写法（如语句本身已带 `RETURNING`）会退回到重新生成 SQL，此时位置可能与原文不同。
 - 不支持多语句脚本或事务块。需要多步变更时，请拆成多次 exec，或由 DBA 执行。
 - macOS 二进制未做公证签名，需要执行上文的 `xattr` 命令。
 

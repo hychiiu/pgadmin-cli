@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"pgadmin-cli/internal/pgadmin"
+	"pgadmin-cli/internal/sqlguard"
 	"pgadmin-cli/internal/state"
 	"pgadmin-cli/internal/tty"
 )
@@ -480,6 +482,35 @@ func (a *App) begin(ctx context.Context, q *pgadmin.QueryTool, readOnly bool) er
 	}
 	_, err := q.Run(ctx, b+"; "+a.txSettings(), 0)
 	return err
+}
+
+// checkServerSupports refuses statements that use syntax newer than the server
+// (sqlguard parses with the PostgreSQL 17 grammar). The version is only queried
+// when the statement actually needs more than the oldest supported server.
+func (a *App) checkServerSupports(ctx context.Context, q *pgadmin.QueryTool, an *sqlguard.Analysis) error {
+	if an.MinServer == 0 {
+		return nil
+	}
+	res, err := q.Run(ctx, "SELECT current_setting('server_version_num'), current_setting('server_version')", 1)
+	if err != nil {
+		return err
+	}
+	if len(res.Rows) == 0 || len(res.Rows[0]) < 2 {
+		return errf("PGADMIN_PROTOCOL", "", "could not read the server version")
+	}
+	num, err := strconv.Atoi(cellStr(res.Rows[0][0]))
+	if err != nil {
+		return errf("PGADMIN_PROTOCOL", "", "unexpected server_version_num %q", cellStr(res.Rows[0][0]))
+	}
+	if num >= an.MinServer {
+		return nil
+	}
+	hint := "rewrite the statement with syntax supported by PostgreSQL " + sqlguard.VersionString(num/10000*10000)
+	if strings.HasPrefix(an.MinFeature, "MERGE") {
+		hint = "rewrite it as INSERT ... ON CONFLICT, UPDATE ... FROM or DELETE ... USING (one statement per call)"
+	}
+	return errf("UNSUPPORTED_SYNTAX", hint, "%s requires PostgreSQL %s or later; the server runs %s",
+		an.MinFeature, sqlguard.VersionString(an.MinServer), cellStr(res.Rows[0][1]))
 }
 
 func (a *App) qctx(ctx context.Context) (context.Context, context.CancelFunc) {

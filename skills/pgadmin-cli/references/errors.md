@@ -35,6 +35,7 @@ Handling principles:
 | CODE | Meaning | How to handle |
 |---|---|---|
 | `SQL_SYNTAX` | The CLI reported a syntax error while parsing the SQL; the SQL was not sent to the database | Fix it according to PostgreSQL syntax and retry |
+| `UNSUPPORTED_SYNTAX` | The statement uses syntax newer than the server (the CLI parses PostgreSQL 17 syntax; e.g. `MERGE` needs 15+, SQL/JSON functions 16+/17+). It was refused before being sent | Rewrite it with syntax the server supports, as the `hint:` line suggests (e.g. replace `MERGE` with `INSERT ... ON CONFLICT`, `UPDATE ... FROM` or `DELETE ... USING`). Do not retry the same statement |
 | `SQL_ERROR` | The database reported an error during execution; the message includes the SQLSTATE | Fix the SQL using the DETAIL, the LINE, and the position marked by `^`. Common SQLSTATEs:<br>• 42P01: table does not exist<br>• 42703: column does not exist<br>Check the table structure with `describe` before changing it. A 23xxx (constraint violation) means the data does not satisfy a constraint, which you need to tell the user |
 
 Note: error messages returned by the server may be in another language (e.g. Chinese); go by the SQLSTATE.

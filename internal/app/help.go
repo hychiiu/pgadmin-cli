@@ -117,9 +117,12 @@ Runs exactly one read-only statement (SELECT, WITH ... SELECT, VALUES, TABLE, EX
 The statement is parsed with the PostgreSQL parser first; writes, multiple statements,
 SELECT ... FOR UPDATE, EXPLAIN ANALYZE of writes and server-side side-effect functions are rejected.
 It then runs inside BEGIN READ ONLY with statement/lock timeouts and is always rolled back.
+The parser knows PostgreSQL 17 syntax; constructs the server is too old for (e.g. MERGE on 14)
+are refused before execution with UNSUPPORTED_SYNTAX.
 
-ROW LIMIT: --limit N (default 100, max 10000). A LIMIT is injected into top-level SELECTs so
-pgAdmin never loads more than N+1 rows. When cut off, the last stdout line of table output is
+ROW LIMIT: --limit N (default 100, max 10000). Top-level SELECTs are capped so pgAdmin never
+loads more than N+1 rows: "LIMIT N+1" is appended to your text, or a larger LIMIT value is
+replaced in place, so line numbers and positions in server errors match your SQL. When cut off, the last stdout line of table output is
 '... truncated at N rows'; for json/csv the notice goes to stderr so stdout stays parseable.
 
 FORMATS: table (aligned, NULL shown as NULL), json (array of objects, column order kept, numbers
@@ -199,7 +202,7 @@ agent cannot supply it. All write attempts and approvals are appended to ~/.pgad
   0  success
   1  usage/config error          USAGE, CONFIG, NOT_FOUND, USE_QUERY, EMPTY_SQL, STATE
   2  pgAdmin login               NOT_LOGGED_IN, AUTH_EXPIRED, LOGIN_FAILED, LOGIN_SKIPPED
-  3  SQL error                   SQL_ERROR, SQL_SYNTAX
+  3  SQL error                   SQL_ERROR, SQL_SYNTAX, UNSUPPORTED_SYNTAX
   4  blocked by guard            READ_ONLY_VIOLATION, FORBIDDEN_STATEMENT, FORBIDDEN_FUNCTION,
                                  MULTI_STATEMENT, NO_WHERE, ROW_LIMIT_EXCEEDED, CONFIRM_REQUIRED,
                                  DB_LOCKED, GUARD_NOT_INITIALIZED, TTY_REQUIRED, PLAN_EXPIRED,
