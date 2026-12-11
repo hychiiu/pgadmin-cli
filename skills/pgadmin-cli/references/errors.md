@@ -1,83 +1,83 @@
-# 错误码与处理方式
+# Error codes and how to handle them
 
-stderr 的格式如下：
+stderr has the following format:
 
 ```
 error[CODE]: message
-  （可选）PostgreSQL 返回的 DETAIL / HINT / LINE 行
-hint: 下一步建议
+  (optional) DETAIL / HINT / LINE lines returned by PostgreSQL
+hint: suggested next step
 ```
 
-处理原则：
-- 先按 CODE 判断属于哪类问题，再参考 `hint:` 行决定下一步。
-- 下表中标注"交给用户"的情况，要把 error 和 hint 原样转告用户，然后停下等待，不要自行重试。
+Handling principles:
+- First use the CODE to decide which kind of problem it is, then use the `hint:` line to decide the next step.
+- For cases marked "hand over to the user" in the tables below, pass the error and hint on to the user verbatim, then stop and wait; do not retry on your own.
 
-## 退出码 1：参数或配置错误
+## Exit code 1: parameter or configuration error
 
-| CODE | 含义 | 处理方式 |
+| CODE | Meaning | How to handle |
 |---|---|---|
-| `USAGE` | 命令或参数写错了 | 执行 `pgadmin-cli help <cmd>` 查看用法，修正后重试 |
-| `CONFIG` / `STATE` | 配置文件或状态目录有问题 | 交给用户 |
-| `NOT_FOUND` | 服务器、库或表不存在（可能已被改名） | 用 `dbs`、`tables` 重新查找；仍无法确定时问用户 |
-| `USE_QUERY` | 用 `exec` 执行了只读语句 | 改用 `query` |
-| `EMPTY_SQL` | 没有拿到 SQL | 检查参数、`--file` 路径和 stdin |
+| `USAGE` | The command or a parameter is wrong | Run `pgadmin-cli help <cmd>` to check the usage, fix it, and retry |
+| `CONFIG` / `STATE` | Problem with the configuration file or state directory | Hand over to the user |
+| `NOT_FOUND` | The server, database, or table does not exist (it may have been renamed) | Search again with `dbs` and `tables`; if still unclear, ask the user |
+| `USE_QUERY` | A read-only statement was run with `exec` | Use `query` instead |
+| `EMPTY_SQL` | No SQL was received | Check the argument, the `--file` path, and stdin |
 
-## 退出码 2：pgAdmin 登录
+## Exit code 2: pgAdmin login
 
-| CODE | 含义 | 处理方式 |
+| CODE | Meaning | How to handle |
 |---|---|---|
-| `NOT_LOGGED_IN` / `AUTH_EXPIRED` | 未登录或会话已过期 | 交给用户，请其在终端执行 `pgadmin-cli auth login`。登录完成后，把原命令重新执行一次 |
-| `LOGIN_FAILED` | 用户名或密码错误 | **立即停止**，交给用户。重试可能导致 pgAdmin 锁定账号 |
-| `LOGIN_SKIPPED` | 环境变量中的凭据之前已失败，因此跳过自动登录 | **立即停止**，交给用户修正凭据或手动登录 |
+| `NOT_LOGGED_IN` / `AUTH_EXPIRED` | Not logged in, or the session has expired | Hand over to the user and ask them to run `pgadmin-cli auth login` in a terminal. After the login is done, run the original command once more |
+| `LOGIN_FAILED` | Wrong user name or password | **Stop immediately** and hand over to the user. Retrying may cause pgAdmin to lock the account |
+| `LOGIN_SKIPPED` | The credentials in the environment variables failed before, so automatic login was skipped | **Stop immediately** and hand over to the user to fix the credentials or log in manually |
 
-## 退出码 3：SQL 错误
+## Exit code 3: SQL error
 
-| CODE | 含义 | 处理方式 |
+| CODE | Meaning | How to handle |
 |---|---|---|
-| `SQL_SYNTAX` | CLI 解析 SQL 时报语法错误，SQL 未发送到数据库 | 按 PostgreSQL 语法修正后重试 |
-| `SQL_ERROR` | 数据库执行报错，消息中带 SQLSTATE | 结合 DETAIL、LINE 和 `^` 指示的位置修正 SQL。常见 SQLSTATE 如下：<br>• 42P01：表不存在<br>• 42703：列不存在<br>先用 `describe` 核对表结构再改。若是 23xxx（约束冲突），说明数据不符合约束，需要告诉用户 |
+| `SQL_SYNTAX` | The CLI reported a syntax error while parsing the SQL; the SQL was not sent to the database | Fix it according to PostgreSQL syntax and retry |
+| `SQL_ERROR` | The database reported an error during execution; the message includes the SQLSTATE | Fix the SQL using the DETAIL, the LINE, and the position marked by `^`. Common SQLSTATEs:<br>• 42P01: table does not exist<br>• 42703: column does not exist<br>Check the table structure with `describe` before changing it. A 23xxx (constraint violation) means the data does not satisfy a constraint, which you need to tell the user |
 
-说明：服务端返回的错误消息可能是中文，以 SQLSTATE 为准。
+Note: error messages returned by the server may be in another language (e.g. Chinese); go by the SQLSTATE.
 
-## 退出码 4：被护栏拦截或需要人工确认
+## Exit code 4: blocked by the guard or human confirmation required
 
-| CODE | 含义 | 处理方式 |
+| CODE | Meaning | How to handle |
 |---|---|---|
-| `CONFIRM_REQUIRED` | **正常结果**，计划已经生成 | 按 SKILL.md 中的模板向用户展示预览和 `approve <id>` 命令，然后停下等待 |
-| `READ_ONLY_VIOLATION` | `query` 中出现了写操作，例如 `nextval()` 或会写数据的函数 | 如果确实要写数据，改用 `exec`；否则换一种只读写法 |
-| `MULTI_STATEMENT` | 一次传了多条语句 | 拆成多次调用 |
-| `NO_WHERE` | UPDATE 或 DELETE 缺少有效的 WHERE 条件 | 补上精确的 WHERE。不要用恒真条件绕过 |
-| `ROW_LIMIT_EXCEEDED` | 影响行数超过 `--max-rows` | 先统计出实际行数告诉用户，再让用户在两种方案中选择：<br>• 按主键分批执行<br>• 用户同意后加 `--max-rows` 放宽上限 |
-| `FORBIDDEN_STATEMENT` / `FORBIDDEN_FUNCTION` | 该语句或函数被 CLI 策略禁止 | 不要寻找替代写法。告诉用户需要由 DBA 或用户本人在 pgAdmin 中执行 |
-| `GUARD_NOT_INITIALIZED` | 尚未设置写操作口令 | 请用户执行 `pgadmin-cli guard init`。在此期间仍可用 `--dry-run` 预览 |
-| `DB_LOCKED` | 该库已被锁定，禁止写入和演练 | 告诉用户，由用户决定是否解锁。不要主动建议解锁 |
-| `TTY_REQUIRED` | 这一步必须由人在终端里完成 | 交给用户。不要模拟终端 |
-| `PLAN_DRIFT` | 计划生成后，数据发生了变化 | 重新执行 `exec`，生成新的预览，再请用户审批 |
-| `PLAN_EXPIRED` / `PLAN_NOT_FOUND` | 计划已过期（30 分钟）、已被使用或不存在 | 重新执行 `exec` |
-| `PLAN_INVALID` | 计划文件字段异常（时间、行数上限等越界），已被丢弃 | 重新执行 `exec`。不要读取或修改计划文件 |
-| `CONFIRM_REJECTED` | 用户在确认环节拒绝了，或在口令处直接回车、按了 Ctrl-C | 不要重复提交同一条语句。询问用户原因或需要如何调整 |
-| `PASSPHRASE_LOCKED` / `PASSPHRASE_WRONG` | 口令输错 | 交给用户。锁定 5 分钟后需要重新执行 `exec` |
+| `CONFIRM_REQUIRED` | **Normal result**: the plan has been created | Show the preview and the `approve <id>` command to the user using the template in SKILL.md, then stop and wait |
+| `READ_ONLY_VIOLATION` | A write appeared in `query`, e.g. `nextval()` or a function that writes data | If data really needs to be written, use `exec` instead; otherwise find a read-only way to write it |
+| `MULTI_STATEMENT` | Several statements were passed at once | Split them into separate calls |
+| `NO_WHERE` | UPDATE or DELETE lacks a valid WHERE condition | Add a precise WHERE. Do not get around it with an always-true condition |
+| `ROW_LIMIT_EXCEEDED` | The number of affected rows exceeds `--max-rows` | First count the actual rows and tell the user, then let the user choose between two options:<br>• run in batches by primary key<br>• with the user's consent, add `--max-rows` to raise the limit |
+| `FORBIDDEN_STATEMENT` / `FORBIDDEN_FUNCTION` | The statement or function is forbidden by CLI policy | Do not look for an alternative way to write it. Tell the user it has to be run by a DBA or by the user themselves in pgAdmin |
+| `GUARD_NOT_INITIALIZED` | The write passphrase has not been set yet | Ask the user to run `pgadmin-cli guard init`. In the meantime, `--dry-run` previews still work |
+| `DB_LOCKED` | The database is locked; writes and dry runs are forbidden | Tell the user and let the user decide whether to unlock it. Do not suggest unlocking on your own |
+| `TTY_REQUIRED` | This step must be done by a human in a terminal | Hand over to the user. Do not emulate a terminal |
+| `PLAN_DRIFT` | The data changed after the plan was created | Run `exec` again to generate a new preview, then ask the user to approve it |
+| `PLAN_EXPIRED` / `PLAN_NOT_FOUND` | The plan has expired (30 minutes), has already been used, or does not exist | Run `exec` again |
+| `PLAN_INVALID` | The plan file has abnormal fields (time, row limit, etc. out of range) and was discarded | Run `exec` again. Do not read or modify plan files |
+| `CONFIRM_REJECTED` | The user rejected it at a confirmation step, or pressed Enter on an empty passphrase or Ctrl-C | Do not resubmit the same statement. Ask the user for the reason or how it should be adjusted |
+| `PASSPHRASE_LOCKED` / `PASSPHRASE_WRONG` | Wrong passphrase entered | Hand over to the user. After the 5-minute lockout, `exec` has to be run again |
 
-## 退出码 5：连接问题
+## Exit code 5: connection problem
 
-| CODE | 含义 | 处理方式 |
+| CODE | Meaning | How to handle |
 |---|---|---|
-| `PGADMIN_UNREACHABLE` | 无法访问 pgAdmin | 检查 URL、网络和代理。可以提示用户尝试 `--no-proxy`，或在自签名证书场景下使用 `--insecure` |
-| `PGADMIN_PROTOCOL` | pgAdmin 返回的内容不符合预期（URL 填错或版本不兼容） | 交给用户，并附上 URL；必要时让用户设置 `PGADMIN_CLI_DEBUG=1` 后重现 |
-| `DB_PASSWORD_REQUIRED` | pgAdmin 需要数据库密码 | 请用户在终端执行 `pgadmin-cli dbs '<服务器名>'` 并输入密码。不要在对话中索要密码 |
-| `DB_CONNECT_FAILED` | 数据库连接失败（密码错误、数据库宕机等） | 交给用户 |
-| `SESSION_BUSY` | 另一个 pgadmin-cli 命令正在占用会话 | 等待几秒后重试一次。避免并发调用 |
+| `PGADMIN_UNREACHABLE` | pgAdmin cannot be reached | Check the URL, the network, and the proxy. You can suggest that the user try `--no-proxy`, or `--insecure` for self-signed certificates |
+| `PGADMIN_PROTOCOL` | pgAdmin returned unexpected content (wrong URL or incompatible version) | Hand over to the user, including the URL; if necessary, ask the user to set `PGADMIN_CLI_DEBUG=1` and reproduce |
+| `DB_PASSWORD_REQUIRED` | pgAdmin needs the database password | Ask the user to run `pgadmin-cli dbs '<server name>'` in a terminal and enter the password. Do not ask for the password in the conversation |
+| `DB_CONNECT_FAILED` | Database connection failed (wrong password, database down, etc.) | Hand over to the user |
+| `SESSION_BUSY` | Another pgadmin-cli command is using the session | Wait a few seconds and retry once. Avoid concurrent calls |
 
-## 退出码 6：超时或中断
+## Exit code 6: timeout or interruption
 
-| CODE | 含义 | 处理方式 |
+| CODE | Meaning | How to handle |
 |---|---|---|
-| `QUERY_TIMEOUT` | 超过了 statement_timeout | 先优化 SQL（加过滤条件、走索引、改为聚合）。如果确实需要更长时间，再适度调大 `--timeout` |
-| `LOCK_TIMEOUT` | 等待锁超过 5 秒，通常是被其他事务阻塞 | 稍后重试，并告诉用户存在锁竞争 |
-| `INTERRUPTED` | 命令被 Ctrl-C 或信号中断，事务已回滚 | 按用户意图决定是否重新执行 |
+| `QUERY_TIMEOUT` | statement_timeout was exceeded | First optimize the SQL (add filters, use indexes, switch to aggregation). If it really needs more time, raise `--timeout` moderately |
+| `LOCK_TIMEOUT` | Waited more than 5 seconds for a lock, usually blocked by another transaction | Retry later, and tell the user there is lock contention |
+| `INTERRUPTED` | The command was interrupted by Ctrl-C or a signal; the transaction was rolled back | Decide whether to run it again based on the user's intent |
 
-## 退出码 7：提交结果未知
+## Exit code 7: commit outcome unknown
 
-| CODE | 含义 | 处理方式 |
+| CODE | Meaning | How to handle |
 |---|---|---|
-| `COMMIT_UNKNOWN` | COMMIT 已发出，但没有收到应答（网络中断、超时）。变更**可能已经生效** | **绝不重试**，也不要重新 `exec`。先用 `query` 核实目标行的当前数据，把结果告诉用户，由用户决定下一步 |
+| `COMMIT_UNKNOWN` | COMMIT was sent but no response was received (network interruption, timeout). The change **may already have been applied** | **Never retry**, and do not run `exec` again. First use `query` to check the current data of the target rows, tell the user the result, and let the user decide the next step |

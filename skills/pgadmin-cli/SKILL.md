@@ -1,169 +1,169 @@
 ---
 name: pgadmin-cli
-description: Read and change PostgreSQL data through pgAdmin 4 with the `pgadmin-cli` binary (no direct DB access needed). Use whenever the user asks to look at databases/tables/columns, run SQL, check or count data, explain a query, or insert/update/delete/alter data in a database reachable via pgAdmin — e.g. "查一下库里…", "看下表结构", "执行这条 SQL", "改一下这几条数据", targets like 'Server/db'. Covers read-only queries, schema exploration and the human-approved write workflow.
+description: Read and change PostgreSQL data through pgAdmin 4 with the `pgadmin-cli` binary (no direct DB access needed). Use whenever the user asks (in any language) to look at databases/tables/columns, run SQL, check or count data, explain a query, or insert/update/delete/alter data in a database reachable via pgAdmin — e.g. "look something up in the database…", "show me the table structure", "run this SQL", "change these few rows", targets like 'Server/db'. Covers read-only queries, schema exploration and the human-approved write workflow.
 ---
 
-# pgadmin-cli：通过 pgAdmin 访问 PostgreSQL
+# pgadmin-cli: Accessing PostgreSQL through pgAdmin
 
-`pgadmin-cli` 通过 pgAdmin 4 的 Query Tool 接口执行 SQL：
-- 读操作在只读事务里执行，结束后一律回滚。
-- 写操作先由你生成预览和计划，再由**人**在终端批准后提交。
-- stdout 只输出数据；错误写到 stderr，格式为 `error[CODE]: …` 加 `hint: …`，退出码固定。
+`pgadmin-cli` executes SQL through the pgAdmin 4 Query Tool API:
+- Reads run inside a read-only transaction and are always rolled back at the end.
+- Writes: you first generate a preview and a plan; a **human** then approves it in a terminal before it is committed.
+- stdout carries data only; errors go to stderr in the format `error[CODE]: …` plus `hint: …`, with fixed exit codes.
 
-参考文档：
-- 命令和参数：[references/commands.md](references/commands.md)
-- 错误码及处理方式：[references/errors.md](references/errors.md)
+Reference documents:
+- Commands and parameters: [references/commands.md](references/commands.md)
+- Error codes and how to handle them: [references/errors.md](references/errors.md)
 
-## 铁律（必须遵守）
+## Hard rules (must be followed)
 
-1. **永远不要尝试批准写操作。**
-   - `approve`、`guard init/passwd`、`unlock` 只能由人在交互式终端执行，并需要输入写操作口令。
-   - 不要模拟终端（script/expect/pty 等），不要索要或猜测口令。
-   - 不要读取或修改 `~/.pgadmin-cli/` 下的文件。
-2. **不要绕过 CLI 直接访问 pgAdmin。** 不要用 curl 等工具带 session cookie 调接口。这样会绕过护栏，pgAdmin 也会因此销毁会话。
-3. **不要在对话里索要 pgAdmin 密码或数据库密码。** 需要登录或输入数据库密码时，请用户在自己的终端里执行命令。
-4. **遇到 `LOGIN_FAILED` 或 `LOGIN_SKIPPED` 立即停止，交给用户处理。** 重试会导致 pgAdmin 锁定账号。
-5. **每次调用只执行一条 SQL，不要写 BEGIN/COMMIT。** 多步变更要拆成多次 `exec`，每一步都需要人批准。
-6. **未经用户明确同意，不要调大 `--max-rows`。** 也不要为了绕过护栏去改写 SQL，例如加 `WHERE true`，或拆成多条几乎相同的语句。
-7. **库被 `lock` 时不要发起写操作（包括 `--dry-run`），也不要建议用户 `unlock`。**
-8. **`--dry-run` 不是无害的只读操作。** 演练会真实执行语句再回滚：会加锁、触发触发器、消耗序列值，DDL 可能重写或扫描整表。对生产库或大表做 DDL 演练前，先征得用户同意。
-9. **遇到 `COMMIT_UNKNOWN`（退出码 7）绝不重试。** 变更可能已经生效。先用 `query` 核实数据，把结果告诉用户，由用户决定下一步。
+1. **Never try to approve a write operation.**
+   - `approve`, `guard init/passwd` and `unlock` can only be run by a human in an interactive terminal, and require the write passphrase.
+   - Do not emulate a terminal (script/expect/pty etc.), and do not ask for or guess the passphrase.
+   - Do not read or modify the files under `~/.pgadmin-cli/`.
+2. **Do not bypass the CLI to access pgAdmin directly.** Do not call the API with the session cookie using curl or similar tools. That bypasses the guard, and pgAdmin destroys the session as a result.
+3. **Do not ask for the pgAdmin password or the database password in the conversation.** When a login or a database password is needed, ask the user to run the command in their own terminal.
+4. **Stop immediately on `LOGIN_FAILED` or `LOGIN_SKIPPED` and hand over to the user.** Retrying causes pgAdmin to lock the account.
+5. **Execute only one SQL statement per call, and do not write BEGIN/COMMIT.** Multi-step changes must be split into several `exec` calls, each of which needs human approval.
+6. **Do not raise `--max-rows` without the user's explicit consent.** Also do not rewrite SQL to get around the guard, for example by adding `WHERE true` or by splitting it into several nearly identical statements.
+7. **When a database is locked with `lock`, do not start write operations on it (including `--dry-run`), and do not suggest that the user `unlock` it.**
+8. **`--dry-run` is not a harmless read-only operation.** A dry run really executes the statement and then rolls it back: it takes locks, fires triggers and consumes sequence values, and DDL may rewrite or scan a whole table. Get the user's consent before dry-running DDL on a production database or a large table.
+9. **Never retry after `COMMIT_UNKNOWN` (exit code 7).** The change may already have been applied. First verify the data with `query`, tell the user the result, and let the user decide the next step.
 
-## 标准流程
+## Standard workflow
 
-### 0. 检查登录状态
+### 0. Check the login status
 
 ```bash
 pgadmin-cli auth status
 ```
 
-- 退出码 0 且显示 `logged in: yes`：继续下一步。
-- 退出码 2：请用户在终端执行 `pgadmin-cli auth login --url <pgAdmin地址> --email <邮箱>`。SSO 登录则用 `auth set-cookie`，见 commands.md。
-- 显示 `write guard: not initialized`：只读操作不受影响。需要写操作时，再请用户执行 `pgadmin-cli guard init`。
+- Exit code 0 and `logged in: yes` is shown: continue with the next step.
+- Exit code 2: ask the user to run `pgadmin-cli auth login --url <pgAdmin URL> --email <email>` in a terminal. For SSO logins use `auth set-cookie` instead; see commands.md.
+- `write guard: not initialized` is shown: read-only operations are not affected. When a write is needed, ask the user to run `pgadmin-cli guard init` at that point.
 
-### 1. 确定目标库
+### 1. Determine the target database
 
 ```bash
 pgadmin-cli dbs -f json      # [{"server":..,"database":..,"status":..,"target":"Server/db"}]
 ```
 
-- 后续命令统一用 `-d '<target>'` 指定库。如果 `auth status` 里显示了 `default db`，可以省略 `-d`。
-- `target` 为 null 且状态是 `server not connected` 时：请用户在终端执行一次 `pgadmin-cli dbs '<服务器名>'` 并输入数据库密码。之后在本次登录期间都不用再输。
-- **库名有歧义时**（例如同时有 prod 和 staging），先问用户，不要自己猜。
+- Use `-d '<target>'` on all subsequent commands to select the database. If `auth status` shows a `default db`, `-d` can be omitted.
+- When `target` is null and the status is `server not connected`: ask the user to run `pgadmin-cli dbs '<server name>'` once in a terminal and enter the database password. After that it does not need to be entered again for the rest of this login session.
+- **When the database name is ambiguous** (for example both prod and staging exist), ask the user first; do not guess.
 
-### 2. 了解表结构（写 SQL 之前必须做）
+### 2. Learn the table structure (mandatory before writing SQL)
 
 ```bash
-pgadmin-cli tables -d 'S/db' '%order%' -f json            # 按名称模糊匹配，也可以写 'sales.*'
-pgadmin-cli describe -d 'S/db' sales.t_order -f json      # 列、约束、索引、外键、触发器
+pgadmin-cli tables -d 'S/db' '%order%' -f json            # fuzzy match by name; 'sales.*' also works
+pgadmin-cli describe -d 'S/db' sales.t_order -f json      # columns, constraints, indexes, foreign keys, triggers
 ```
 
-- 不要猜列名。混合大小写的表名要加双引号，例如 `'"MyTable"'`。
-- 先看 `est_rows` 了解表的规模。查大表时要带过滤条件，尽量用上索引列。
+- Do not guess column names. Mixed-case table names must be double-quoted, for example `'"MyTable"'`.
+- Look at `est_rows` first to understand the table size. When querying large tables, include filter conditions and use indexed columns where possible.
 
-### 3. 只读查询
+### 3. Read-only queries
 
 ```bash
 pgadmin-cli query -d 'S/db' -f json --limit 200 "select id, status from sales.t_order where created_at >= now() - interval '1 day'"
-pgadmin-cli query -d 'S/db' -f json --file ./report.sql          # 从文件读取 SQL，文件里只能有一条语句
-cat q.sql | pgadmin-cli query -d 'S/db' -f csv                   # 从 stdin 读取 SQL
+pgadmin-cli query -d 'S/db' -f json --file ./report.sql          # read SQL from a file; the file may contain only one statement
+cat q.sql | pgadmin-cli query -d 'S/db' -f csv                   # read SQL from stdin
 ```
 
-- 允许的语句：SELECT、WITH … SELECT、VALUES、TABLE、EXPLAIN、SHOW。EXPLAIN ANALYZE 只能用于只读语句。
-- 只需要统计结果时，直接用 `count(*)` 或 `group by`，不要把整表拉回来。
-- `--limit` 默认 100 行，最多 10000 行。结果被截断时：
-  - json/csv 格式：截断提示 `... truncated at N rows` 写到 stderr。
-  - table 格式：截断提示是 stdout 的最后一行。
-  - 被截断后，要告诉用户结果不完整，或改用聚合查询、分页查询（`order by id` 加 `where id > 上一批最大值`）。
-- 超时（`QUERY_TIMEOUT`）时，先加过滤条件或优化 SQL。实在需要再用 `--timeout 2m` 放宽（可设 1s 到 1h），不要一开始就调大。
-- 分析性能：`query "explain (analyze, buffers) select …"`。
+- Allowed statements: SELECT, WITH … SELECT, VALUES, TABLE, EXPLAIN, SHOW. EXPLAIN ANALYZE may only be used on read-only statements.
+- When only statistics are needed, use `count(*)` or `group by` directly; do not pull the whole table back.
+- `--limit` defaults to 100 rows, at most 10000 rows. When the result is truncated:
+  - json/csv format: the truncation notice `... truncated at N rows` is written to stderr.
+  - table format: the truncation notice is the last line of stdout.
+  - After truncation, tell the user the result is incomplete, or switch to an aggregate query or a paginated query (`order by id` plus `where id > <max of the previous batch>`).
+- On a timeout (`QUERY_TIMEOUT`), first add filter conditions or optimize the SQL. Only if really necessary, relax it with `--timeout 2m` (1s to 1h allowed); do not raise it from the start.
+- Performance analysis: `query "explain (analyze, buffers) select …"`.
 
-### 4. 写操作（INSERT / UPDATE / DELETE / DDL）
+### 4. Write operations (INSERT / UPDATE / DELETE / DDL)
 
 ```bash
-# 可选：只看影响，不生成计划
+# optional: only look at the effect, without creating a plan
 pgadmin-cli exec -d 'S/db' --dry-run "update sales.t_order set status = 7 where id in (10, 11)"
-# 生成待人工批准的计划
+# create a plan awaiting human approval
 pgadmin-cli exec -d 'S/db' "update sales.t_order set status = 7 where id in (10, 11)"
 ```
 
-**以退出码 4 和 `error[CONFIRM_REQUIRED]` 结束是正常结果，不是失败。** 此时 stdout 上已经输出了预览，包括：
-- `plan:` 行：计划 id 和过期时间
-- 目标库、影响行数、风险等级（LOW 或 HIGH）
-- 警告：会触发的触发器、`ON DELETE CASCADE` 外键、依赖视图等
-- 样本数据：UPDATE 按主键列出修改前后的值；DELETE 列出将被删除的行；INSERT 列出将插入的行
+**Ending with exit code 4 and `error[CONFIRM_REQUIRED]` is the normal result, not a failure.** At this point the preview has already been printed to stdout, including:
+- the `plan:` line: plan id and expiry time
+- target database, number of affected rows, risk level (LOW or HIGH)
+- warnings: triggers that will fire, `ON DELETE CASCADE` foreign keys, dependent views, etc.
+- sample data: UPDATE lists the before/after values per primary key; DELETE lists the rows that will be deleted; INSERT lists the rows that will be inserted
 
-如果需要程序解析，加 `-f json`。可用字段：`plan_id`、`approve_command`、`expires_at`、`rows`、`risk`、`warnings`、`sample`、`sample_note`。
+If programmatic parsing is needed, add `-f json`. Available fields: `plan_id`, `approve_command`, `expires_at`, `rows`, `risk`, `warnings`, `sample`, `sample_note`.
 
-**拿到预览后，按下面的模板回复用户，然后停止，等待用户操作：**
+**After getting the preview, reply to the user using the template below (in the user's language), then stop and wait for the user to act:**
 
 ```text
-我已生成写操作计划（尚未执行），需要你在终端批准：
+I have created a write plan (NOT executed yet); you need to approve it in your terminal:
 
-库：<target>
-语句：<SQL>
-影响行数：<rows>　风险：<risk>
-警告：<warnings；没有则写"无">
-<原样粘贴预览里的 changes / 样本表格>
+Database: <target>
+Statement: <SQL>
+Affected rows: <rows>   Risk: <risk>
+Warnings: <warnings; write "none" if there are none>
+<paste the changes / sample table from the preview verbatim>
 
-确认无误后请在终端执行：
+If everything is correct, run in your terminal:
     pgadmin-cli approve <plan_id>
-（确认 1 输入 yes，风险为 HIGH 时输入表名，表名带引号时连引号一起输入；确认 2 输入写操作口令；计划 30 分钟内有效）
+(Confirmation 1: type yes, or the table name when the risk is HIGH — if the table name has quotes, type them too; confirmation 2: type the write passphrase; the plan is valid for 30 minutes)
 ```
 
-用户说已批准后：
-- 用 `query` 复核数据是否符合预期，并把结果告诉用户。
-- 如果用户反馈 approve 时报 `PLAN_DRIFT` 或 `PLAN_EXPIRED`，说明数据已经变了或计划已过期。重新执行 `exec`，生成新的预览，再请用户批准。
-- 如果用户反馈 `PLAN_INVALID`，说明计划文件内容异常、已被丢弃。重新执行 `exec`。
-- 如果用户反馈 `COMMIT_UNKNOWN`：**不要重新 `exec`**。先用 `query` 核实变更是否已生效，再告诉用户。
+After the user says it has been approved:
+- Use `query` to verify the data matches expectations, and tell the user the result.
+- If the user reports `PLAN_DRIFT` or `PLAN_EXPIRED` from approve, the data has changed or the plan has expired. Run `exec` again to generate a new preview, then ask the user to approve again.
+- If the user reports `PLAN_INVALID`, the plan file content was abnormal and has been discarded. Run `exec` again.
+- If the user reports `COMMIT_UNKNOWN`: **do not run `exec` again.** First use `query` to verify whether the change has taken effect, then tell the user.
 
-CLI 强制执行的规则：
-- UPDATE 和 DELETE 必须带 WHERE，且不能是常量表达式（如 `WHERE true`、`WHERE 1=1`）。CLI 识别不了所有恒真条件，所以 WHERE 要写精确，真正的兜底是行数上限。
-- 影响行数超过 100 时报 `ROW_LIMIT_EXCEEDED`。
-- 影响 0 行时不会生成计划。
-- 禁止执行：DATABASE/ROLE 级 DDL、ALTER SYSTEM、COPY、DO、CALL、VACUUM、SET、LOCK、事务控制语句、CONCURRENTLY，以及危险函数。
+Rules enforced by the CLI:
+- UPDATE and DELETE must have a WHERE clause, and it must not be a constant expression (such as `WHERE true`, `WHERE 1=1`). The CLI cannot recognize every always-true condition, so write the WHERE clause precisely; the real backstop is the row limit.
+- More than 100 affected rows results in `ROW_LIMIT_EXCEEDED`.
+- No plan is created when 0 rows are affected.
+- Forbidden: DATABASE/ROLE-level DDL, ALTER SYSTEM, COPY, DO, CALL, VACUUM, SET, LOCK, transaction control statements, CONCURRENTLY, and dangerous functions.
 
-**需要修改的行数超过 100 时：**
-1. 先用 `query` 统计出准确行数，告诉用户。
-2. 让用户在两种做法中选择：
-   - 按主键区间分批，每批不超过 100 行，例如 `where id between 1 and 100 and <原条件>`。每一批都需要用户批准。
-   - 用户明确同意后，加 `--max-rows N`（N 最大 10000）。这种情况风险为 HIGH，批准时需要输入表名。
+**When more than 100 rows need to be changed:**
+1. First use `query` to count the exact number of rows and tell the user.
+2. Let the user choose between two approaches:
+   - Batch by primary-key range, at most 100 rows per batch, for example `where id between 1 and 100 and <original condition>`. Every batch needs the user's approval.
+   - With the user's explicit consent, add `--max-rows N` (N at most 10000). In this case the risk is HIGH, and approval requires typing the table name.
 
-## 输出解析要点
+## Output parsing essentials
 
-- 需要程序解析时一律加 `-f json`。输出是对象数组，列顺序保持不变：
-  - 数值（包括 bigint、numeric）输出为 JSON 数字。
-  - json/jsonb 列直接嵌入为 JSON。
-  - NULL 输出为 `null`。
-  - 重名列依次命名为 `a`、`a-2`。
-- 只有退出码为 0 时，stdout 才是有效结果。退出码非 0 时，读 stderr：
-  - 第一行 `error[CODE]: 消息`。
-  - 中间缩进的行是 PostgreSQL 的 DETAIL、HINT、LINE。
-  - 最后一行 `hint:` 说明下一步该怎么做。
-- 退出码含义：
+- Always add `-f json` when programmatic parsing is needed. The output is an array of objects, and the column order is preserved:
+  - Numbers (including bigint, numeric) are output as JSON numbers.
+  - json/jsonb columns are embedded directly as JSON.
+  - NULL is output as `null`.
+  - Duplicate column names are named `a`, `a-2` in order.
+- stdout is a valid result only when the exit code is 0. When the exit code is non-zero, read stderr:
+  - First line: `error[CODE]: message`.
+  - The indented lines in between are PostgreSQL's DETAIL, HINT, LINE.
+  - The last line `hint:` says what to do next.
+- Exit code meanings:
 
-  | 退出码 | 含义 |
+  | Exit code | Meaning |
   |---|---|
-  | 1 | 参数错误 |
-  | 2 | 登录问题 |
-  | 3 | SQL 错误 |
-  | 4 | 被护栏拦截或需要人工确认 |
-  | 5 | 连接问题 |
-  | 6 | 超时或被中断 |
-  | 7 | 提交结果未知（`COMMIT_UNKNOWN`）：不要重试，先核实数据 |
+  | 1 | parameter error |
+  | 2 | login problem |
+  | 3 | SQL error |
+  | 4 | blocked by the guard or human confirmation required |
+  | 5 | connection problem |
+  | 6 | timeout or interrupted |
+  | 7 | commit outcome unknown (`COMMIT_UNKNOWN`): do not retry, verify the data first |
 
-- 服务端错误信息的语言取决于数据库 locale，可能是中文。判断错误类型要以 SQLSTATE 和 error CODE 为准。
+- The language of server error messages depends on the database locale and may not be English (e.g. Chinese). Classify errors by SQLSTATE and error CODE.
 
-## 常用写法
+## Common recipes
 
 ```bash
-# 估算行数（不扫表）/ 精确计数
+# estimated row count (no table scan) / exact count
 pgadmin-cli query -d 'S/db' -f json "select reltuples::bigint as est from pg_class where oid = 'sales.t_order'::regclass"
 pgadmin-cli query -d 'S/db' -f json "select count(*) from sales.t_order where status = 1"
-# 按列名查找所在的表
+# find the tables that contain a column name
 pgadmin-cli query -d 'S/db' -f json "select table_schema, table_name from information_schema.columns where column_name ilike '%phone%'"
-# 抽样查看最新数据
+# sample the latest data
 pgadmin-cli query -d 'S/db' -f json --limit 20 "select * from sales.t_order order by id desc"
-# 查看本机待批准的计划
+# list plans awaiting approval on this machine
 pgadmin-cli plans ls -f json
 ```
