@@ -74,31 +74,40 @@ pgadmin-cli 用的是 pgAdmin Query Tool 的 HTTP 接口，与你在浏览器里
 
 ## 📦 安装
 
+### 下载预编译二进制
+
+从 [Releases](https://github.com/hychiiu/pgadmin-cli/releases/latest) 页面下载对应平台的文件：
+
+| 平台 | 文件 |
+|---|---|
+| Linux x86_64 | `pgadmin-cli-linux-amd64` |
+| Linux arm64 | `pgadmin-cli-linux-arm64` |
+| macOS Intel | `pgadmin-cli-darwin-amd64` |
+| macOS Apple Silicon | `pgadmin-cli-darwin-arm64` |
+
+```bash
+# 以 macOS Apple Silicon 为例
+curl -LO https://github.com/hychiiu/pgadmin-cli/releases/latest/download/pgadmin-cli-darwin-arm64
+curl -LO https://github.com/hychiiu/pgadmin-cli/releases/latest/download/SHA256SUMS
+shasum -a 256 -c SHA256SUMS --ignore-missing      # Linux 上用 sha256sum -c
+
+chmod +x pgadmin-cli-darwin-arm64
+sudo mv pgadmin-cli-darwin-arm64 /usr/local/bin/pgadmin-cli
+# macOS：二进制未签名，首次运行前需去掉隔离属性
+xattr -d com.apple.quarantine /usr/local/bin/pgadmin-cli
+pgadmin-cli version
+```
+
+### 从源码构建
+
 需要 Go 1.26 或更高版本：
 
 ```bash
 git clone https://github.com/hychiiu/pgadmin-cli.git
 cd pgadmin-cli
 go test ./...
-scripts/build.sh                 # 产物输出到 dist/，附 SHA256SUMS
-VERSION=1.0.0 scripts/build.sh   # 指定版本号
-```
-
-`scripts/build.sh` 会交叉编译以下平台：
-
-| 平台 | 文件 |
-|---|---|
-| Linux x86_64 | `dist/pgadmin-cli-linux-amd64` |
-| Linux arm64 | `dist/pgadmin-cli-linux-arm64` |
-| macOS Intel | `dist/pgadmin-cli-darwin-amd64` |
-| macOS Apple Silicon | `dist/pgadmin-cli-darwin-arm64` |
-
-```bash
-chmod +x pgadmin-cli-<os>-<arch>
-sudo mv pgadmin-cli-<os>-<arch> /usr/local/bin/pgadmin-cli
-# macOS：二进制未签名，首次运行前需去掉隔离属性
-xattr -d com.apple.quarantine /usr/local/bin/pgadmin-cli
-pgadmin-cli version
+scripts/build.sh                 # 交叉编译 linux/darwin × amd64/arm64 到 dist/，附 SHA256SUMS
+VERSION=1.1.0 scripts/build.sh   # 指定版本号
 ```
 
 二进制是静态编译的（`CGO_ENABLED=0`），不依赖 libpq 或 glibc 版本。SQL 解析器（libpg_query 的 wasm 版本，通过 [`wasilibs/go-pgquery`](https://github.com/wasilibs/go-pgquery) 引入）已内置在二进制中。
@@ -274,7 +283,9 @@ sequenceDiagram
 
 ## 🤖 给 AI Agent 的用法
 
-执行 `pgadmin-cli help agent` 查看完整说明。要点如下：
+仓库自带一个 Agent Skill：[`skills/pgadmin-cli/`](skills/pgadmin-cli/SKILL.md)。它包含使用规则、标准流程、命令参考和错误码处理方式。把这个目录放进 Agent 的 skills 目录即可（例如 Claude Code 的 `~/.claude/skills/pgadmin-cli/`），也可以从 Releases 下载 `pgadmin-cli-skill.zip`。
+
+执行 `pgadmin-cli help agent` 查看命令行内置的说明。要点如下：
 
 ```text
 auth status → dbs -f json → tables/describe -f json → query -f json
@@ -330,7 +341,7 @@ scripts/build.sh       # 交叉编译到 dist/
 
 ```bash
 pgadmin-cli auth login --url ... --email ...
-PGADMIN_CLI=pgadmin-cli PGADMIN_DB_PASSWORD=... scripts/smoke.sh 'Server/db' schema.some_table
+PGADMIN_DB_PASSWORD=... scripts/smoke.sh 'Server/db' schema.some_table   # PGADMIN_CLI=路径 可指定二进制
 ```
 
 **排查与 pgAdmin 的交互问题**：设置 `PGADMIN_CLI_DEBUG=1`。
@@ -353,6 +364,8 @@ PGADMIN_CLI=pgadmin-cli PGADMIN_DB_PASSWORD=... scripts/smoke.sh 'Server/db' sch
 │   ├── state/      # 配置、会话、计划、护栏、审计日志
 │   ├── output/     # table / json / csv 渲染
 │   └── tty/        # 只从控制终端读取人工输入
+├── skills/
+│   └── pgadmin-cli/ # 给 AI Agent 的 Skill（SKILL.md + references）
 └── scripts/        # build.sh、smoke.sh
 ```
 
